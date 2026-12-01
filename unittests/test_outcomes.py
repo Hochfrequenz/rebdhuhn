@@ -4,6 +4,7 @@ Tests for the outcome lookup (explain_outcomes)
 
 import json
 import math
+import random
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -30,6 +31,7 @@ from rebdhuhn.models import (
     ToYesEdge,
 )
 from rebdhuhn.models.ebd_graph import TransitionalOutcomeNode
+from rebdhuhn.models.errors import GraphConversionError
 from rebdhuhn.outcomes import _step_sort_key
 from unittests.e0266 import table_e0266
 from unittests.e0454 import table_e0454
@@ -1005,3 +1007,169 @@ class TestStartEdge:
         assert list(graph.graph.successors("Start")) == [first]
         assert list(graph.graph.predecessors(first)) == ["Start"]
         assert _by_key(explain_outcomes(graph))["A01"].route_count == 1
+
+
+def _random_table(rng: random.Random) -> EbdTable:
+    """
+    a table whose answers lead to a random step (forward, backward or the step itself), a result code, a result code
+    followed by a step (transitional outcome) or Ende
+    """
+    numbers = [str(number) for number in range(1, rng.randint(2, 7) + 1)]
+
+    def sub_row(answer: bool) -> EbdTableSubRow:
+        kind = rng.random()
+        if kind < 0.55:
+            return _sub_row(answer, rng.choice(numbers))
+        if kind < 0.8:
+            return _sub_row(answer, None, rng.choice(["A01", "A02", "A03"]))
+        if kind < 0.9:
+            # (only a sub-row with a note becomes a transitional outcome)
+            return _sub_row(answer, rng.choice(numbers), rng.choice(["A01", "A02", "A03"]), "weiter")
+        return _sub_row(answer, "Ende")
+
+    return _table(
+        [
+            EbdTableRow(step_number=number, description=f"{number}?", sub_rows=[sub_row(True), sub_row(False)])
+            for number in numbers
+        ]
+    )
+
+
+def _answers_by_brute_force(graph: nx.DiGraph, outcome_nodes: set[str]) -> tuple[dict[str, set[bool]], int]:
+    """
+    The definition, spelled out: a step has the answer X for an outcome if the step can be reached from the start and
+    X leads to a node from which the outcome is reached without passing the step again.
+    Returns the steps with at least one answer, and how many answers were only dropped because of a loop (they lead
+    to the outcome, but only by passing the step again).
+    """
+    answers_of_step: dict[str, list[tuple[bool, str]]] = {}
+    for key, node in graph.nodes(data="node"):
+        if not isinstance(node, DecisionNode):
+            continue
+        successors = list(graph.successors(key))
+        if len(successors) == 1:  # both answers lead to the same node
+            answers_of_step[key] = [(True, successors[0]), (False, successors[0])]
+        else:
+            answers_of_step[key] = [
+                (isinstance(graph.edges[key, successor]["edge"], ToYesEdge), successor) for successor in successors
+            ]
+
+    def reachable(start: str, without: str | None) -> set[str]:
+        """the nodes reached from start; a route ends at its first node of the outcome"""
+        seen: set[str] = set()
+        todo = [start]
+        while todo:
+            key = todo.pop()
+            if key in seen or key == without:
+                continue
+            seen.add(key)
+            if key not in outcome_nodes:
+                todo.extend(graph.successors(key))
+        return seen
+
+    reachable_from_start = reachable("Start", None)
+    result: dict[str, set[bool]] = {}
+    dropped_because_of_a_loop = 0
+    for key, answers in answers_of_step.items():
+        if key not in reachable_from_start:
+            continue
+        found = {answer for answer, target in answers if reachable(target, key) & outcome_nodes}
+        if found:
+            result[key] = found
+            leading_to_the_outcome = {answer for answer, target in answers if reachable(target, None) & outcome_nodes}
+            dropped_because_of_a_loop += len(leading_to_the_outcome - found)
+    return result, dropped_because_of_a_loop
+
+
+def test_answers_on_loops_agree_with_brute_force() -> None:
+    """random tables with loops: the answers of every step of every outcome are those of the definition"""
+    rng = random.Random(516)
+    checked_outcomes = 0
+    answers_dropped_because_of_a_loop = 0
+    tables_with_transitional_outcome = 0
+    for _ in range(400):
+        try:
+            graph = convert_table_to_graph(_random_table(rng))
+        except GraphConversionError:
+            continue
+        digraph = graph.graph
+        tables_with_transitional_outcome += any(
+            isinstance(node, TransitionalOutcomeNode) for _, node in digraph.nodes(data="node")
+        )
+        for outcome in explain_outcomes(graph, max_routes=0).outcomes:
+            outcome_nodes = {
+                key
+                for key, node in digraph.nodes(data="node")
+                if (
+                    isinstance(node, (OutcomeNode, TransitionalOutcomeNode))
+                    and node.result_code is not None
+                    and node.result_code == outcome.result_code
+                )
+                or (outcome.result_code is None and key == outcome.key)
+            }
+            assert outcome_nodes
+            expected, dropped = _answers_by_brute_force(digraph, outcome_nodes)
+            actual = {step.step_number: set(step.answers) for step in outcome.certain_steps + outcome.possible_steps}
+            assert actual == expected
+            checked_outcomes += 1
+            answers_dropped_because_of_a_loop += dropped
+    assert checked_outcomes > 500
+    # the test would be worthless if it never hit the interesting cases
+    assert answers_dropped_because_of_a_loop > 100
+    assert tables_with_transitional_outcome > 100
+
+
+def test_number_of_graph_searches_does_not_grow_with_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    A loop of 30 steps in which both answers stay on the way to every outcome, followed by 10 result codes (the shape
+    of the billing EBDs E_0406/E_0407): explaining an outcome must not search the whole graph (ancestors, descendants,
+    dominators) once per step of the loop.
+    """
+    searches = 0
+
+    def counting(function: Any) -> Any:
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            nonlocal searches
+            searches += 1
+            return function(*args, **kwargs)
+
+        return wrapper
+
+    for name in ("ancestors", "descendants", "immediate_dominators"):
+        monkeypatch.setattr(nx, name, counting(getattr(nx, name)))
+    loop_steps, exit_steps = 30, 10
+    # in the loop: ja -> next step, nein -> the step after the next; the last loop step: ja -> back to step 1
+    rows = [
+        EbdTableRow(
+            step_number=str(number),
+            description=f"{number}?",
+            sub_rows=[
+                _sub_row(True, str(number + 1) if number < loop_steps else "1"),
+                _sub_row(False, str(min(number + 2, loop_steps + 1))),
+            ],
+        )
+        for number in range(1, loop_steps + 1)
+    ]
+    # behind the loop: nein -> a result code, ja -> next step (the last one: Ende)
+    rows += [
+        EbdTableRow(
+            step_number=str(number),
+            description=f"{number}?",
+            sub_rows=[
+                _sub_row(True, str(number + 1) if number < loop_steps + exit_steps else "Ende"),
+                _sub_row(False, None, f"A{number}"),
+            ],
+        )
+        for number in range(loop_steps + 1, loop_steps + exit_steps + 1)
+    ]
+    graph = convert_table_to_graph(_table(rows))
+    result = explain_outcomes(graph)
+    assert len(result.outcomes) == exit_steps + 1  # the result codes and Ende
+    for outcome in result.outcomes:
+        assert outcome.route_count is None
+        answers = {s.step_number: s.answers for s in outcome.certain_steps + outcome.possible_steps}
+        # every loop step keeps both answers: the step after the next is reached without passing the step again
+        assert all(answers[str(number)] == [False, True] for number in range(1, loop_steps + 1))
+    # About 4 searches of the whole graph per outcome (backward) plus one per node (forward); the limit leaves room
+    # for more of that kind. One search per outcome and loop step would be more than loop_steps * outcomes = 330.
+    assert searches <= 4 * len(result.outcomes) + 2 * graph.graph.number_of_nodes()

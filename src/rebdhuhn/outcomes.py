@@ -198,16 +198,26 @@ def _explain_outcome(  # pylint:disable=too-many-locals
         if len(component) > 1 or with_sink.has_edge(key, key)
     }
 
+    # A step on a loop keeps an answer only if the outcome can be reached from the target of that answer without passing
+    # the step again, i.e. unless the step lies on every way from the target to the outcome ("the step post-dominates
+    # the target"). The dominator tree of the reversed graph answers that for all steps of the outcome at once;
+    # removing each step and searching the graph again is too slow for large EBDs with loops (E_0406: most of its 128
+    # outcomes have more than 100 steps on loops).
+    post_dominator_tree: nx.DiGraph = nx.DiGraph()
+    if on_a_cycle:
+        post_dominators = nx.immediate_dominators(with_sink.reverse(copy=False), _SINK_KEY)
+        # (depending on the networkx version the root is its own dominator or missing; both are no edge of the tree)
+        post_dominator_tree.add_edges_from(
+            (dominator, key) for key, dominator in post_dominators.items() if key != dominator
+        )
+
     def answers_of(key: str) -> list[bool]:
         candidates = [(_as_answer(answer), target) for _, target, answer in route_graph.out_edges(key, keys=True)]
         if key in on_a_cycle and len({answer for answer, _ in candidates}) > 1:
             # (at least one answer always remains: the last passing of a step on a route)
-            removed_edges = [*with_sink.in_edges(key), *with_sink.out_edges(key)]
-            with_sink.remove_node(key)
-            reaching = nx.ancestors(with_sink, _SINK_KEY)  # a target equal to `key` is gone, so it never counts
-            with_sink.add_node(key)
-            with_sink.add_edges_from(removed_edges)
-            candidates = [(answer, target) for answer, target in candidates if target in reaching]
+            candidates = [
+                (answer, target) for answer, target in candidates if not nx.has_path(post_dominator_tree, key, target)
+            ]
         return sorted({answer for answer, _ in candidates if answer is not None})
 
     def passed_step(key: str) -> PassedStep | None:

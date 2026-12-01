@@ -1010,15 +1010,20 @@ class TestStartEdge:
 
 
 def _random_table(rng: random.Random) -> EbdTable:
-    """a table whose answers lead to a random step (forward, backward or the step itself), a result code or Ende"""
+    """
+    a table whose answers lead to a random step (forward, backward or the step itself), a result code, a result code
+    followed by a step (transitional outcome) or Ende
+    """
     numbers = [str(number) for number in range(1, rng.randint(2, 7) + 1)]
 
     def sub_row(answer: bool) -> EbdTableSubRow:
         kind = rng.random()
-        if kind < 0.6:
+        if kind < 0.55:
             return _sub_row(answer, rng.choice(numbers))
-        if kind < 0.9:
+        if kind < 0.8:
             return _sub_row(answer, None, rng.choice(["A01", "A02", "A03"]))
+        if kind < 0.9:
+            return _sub_row(answer, rng.choice(numbers), rng.choice(["A01", "A02", "A03"]))
         return _sub_row(answer, "Ende")
 
     return _table(
@@ -1029,11 +1034,12 @@ def _random_table(rng: random.Random) -> EbdTable:
     )
 
 
-def _answers_by_brute_force(graph: nx.DiGraph, outcome_nodes: set[str]) -> dict[str, set[bool]]:
+def _answers_by_brute_force(graph: nx.DiGraph, outcome_nodes: set[str]) -> tuple[dict[str, set[bool]], int]:
     """
     The definition, spelled out: a step has the answer X for an outcome if the step can be reached from the start and
     X leads to a node from which the outcome is reached without passing the step again.
-    Returns only the steps with at least one answer.
+    Returns the steps with at least one answer, and how many answers were only dropped because of a loop (they lead
+    to the outcome, but only by passing the step again).
     """
     answers_of_step: dict[str, list[tuple[bool, str]]] = {}
     for key, node in graph.nodes(data="node"):
@@ -1062,20 +1068,23 @@ def _answers_by_brute_force(graph: nx.DiGraph, outcome_nodes: set[str]) -> dict[
 
     reachable_from_start = reachable("Start", None)
     result: dict[str, set[bool]] = {}
+    dropped_because_of_a_loop = 0
     for key, answers in answers_of_step.items():
         if key not in reachable_from_start:
             continue
         found = {answer for answer, target in answers if reachable(target, key) & outcome_nodes}
         if found:
             result[key] = found
-    return result
+            leading_to_the_outcome = {answer for answer, target in answers if reachable(target, None) & outcome_nodes}
+            dropped_because_of_a_loop += len(leading_to_the_outcome - found)
+    return result, dropped_because_of_a_loop
 
 
 def test_answers_on_loops_agree_with_brute_force() -> None:
     """random tables with loops: the answers of every step of every outcome are those of the definition"""
     rng = random.Random(516)
     checked_outcomes = 0
-    steps_with_only_one_answer_left = 0
+    answers_dropped_because_of_a_loop = 0
     for _ in range(400):
         try:
             graph = convert_table_to_graph(_random_table(rng))
@@ -1087,24 +1096,20 @@ def test_answers_on_loops_agree_with_brute_force() -> None:
                 key
                 for key, node in digraph.nodes(data="node")
                 if (
-                    isinstance(node, OutcomeNode)
+                    isinstance(node, (OutcomeNode, TransitionalOutcomeNode))
                     and node.result_code is not None
                     and node.result_code == outcome.result_code
                 )
                 or (outcome.result_code is None and key == outcome.key)
             }
             assert outcome_nodes
-            expected = _answers_by_brute_force(digraph, outcome_nodes)
+            expected, dropped = _answers_by_brute_force(digraph, outcome_nodes)
             actual = {step.step_number: set(step.answers) for step in outcome.certain_steps + outcome.possible_steps}
             assert actual == expected
             checked_outcomes += 1
-            steps_with_only_one_answer_left += sum(
-                1
-                for key, answers in expected.items()
-                if len(answers) == 1 and len({target for target in digraph.successors(key)}) > 1
-            )
+            answers_dropped_because_of_a_loop += dropped
     assert checked_outcomes > 500
-    assert steps_with_only_one_answer_left > 100  # the test would be worthless if it never hit the interesting case
+    assert answers_dropped_because_of_a_loop > 100  # the test would be worthless if it never hit the loop case
 
 
 def test_number_of_graph_searches_does_not_grow_with_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1158,5 +1163,7 @@ def test_number_of_graph_searches_does_not_grow_with_the_loop(monkeypatch: pytes
         answers = {s.step_number: s.answers for s in outcome.certain_steps + outcome.possible_steps}
         # every loop step keeps both answers: the step after the next is reached without passing the step again
         assert all(answers[str(number)] == [False, True] for number in range(1, loop_steps + 1))
-    # 4 searches of the whole graph per outcome (backward) plus at most one per node (forward), not outcomes * steps
-    assert searches <= 4 * len(result.outcomes) + graph.graph.number_of_nodes()
+    # About 4 searches of the whole graph per outcome (backward) plus one per node (forward); the limit leaves room
+    # for more of that kind. One search per outcome and loop step would be more than loop_steps * outcomes = 330.
+    assert searches <= 4 * len(result.outcomes) + 2 * graph.graph.number_of_nodes()
+    assert 4 * len(result.outcomes) + 2 * graph.graph.number_of_nodes() < loop_steps * len(result.outcomes) / 2

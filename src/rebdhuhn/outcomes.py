@@ -201,8 +201,8 @@ def _explain_outcome(  # pylint:disable=too-many-locals
     # A step on a loop keeps an answer only if the outcome can be reached from the target of that answer without passing
     # the step again, i.e. unless the step lies on every way from the target to the outcome ("the step post-dominates
     # the target"). The dominator tree of the reversed graph answers that for all steps of the outcome at once;
-    # removing each step and searching the graph again is too slow for large EBDs with loops (E_0406: 128 outcomes,
-    # each with more than 100 steps on loops).
+    # removing each step and searching the graph again is too slow for large EBDs with loops (E_0406: most of its 128
+    # outcomes have more than 100 steps on loops).
     post_dominator_tree: nx.DiGraph = nx.DiGraph()
     if on_a_cycle:
         post_dominators = nx.immediate_dominators(with_sink.reverse(copy=False), _SINK_KEY)

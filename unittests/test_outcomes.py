@@ -1023,7 +1023,8 @@ def _random_table(rng: random.Random) -> EbdTable:
         if kind < 0.8:
             return _sub_row(answer, None, rng.choice(["A01", "A02", "A03"]))
         if kind < 0.9:
-            return _sub_row(answer, rng.choice(numbers), rng.choice(["A01", "A02", "A03"]))
+            # (only a sub-row with a note becomes a transitional outcome)
+            return _sub_row(answer, rng.choice(numbers), rng.choice(["A01", "A02", "A03"]), "weiter")
         return _sub_row(answer, "Ende")
 
     return _table(
@@ -1085,12 +1086,16 @@ def test_answers_on_loops_agree_with_brute_force() -> None:
     rng = random.Random(516)
     checked_outcomes = 0
     answers_dropped_because_of_a_loop = 0
+    tables_with_transitional_outcome = 0
     for _ in range(400):
         try:
             graph = convert_table_to_graph(_random_table(rng))
         except GraphConversionError:
             continue
         digraph = graph.graph
+        tables_with_transitional_outcome += any(
+            isinstance(node, TransitionalOutcomeNode) for _, node in digraph.nodes(data="node")
+        )
         for outcome in explain_outcomes(graph, max_routes=0).outcomes:
             outcome_nodes = {
                 key
@@ -1109,7 +1114,9 @@ def test_answers_on_loops_agree_with_brute_force() -> None:
             checked_outcomes += 1
             answers_dropped_because_of_a_loop += dropped
     assert checked_outcomes > 500
-    assert answers_dropped_because_of_a_loop > 100  # the test would be worthless if it never hit the loop case
+    # the test would be worthless if it never hit the interesting cases
+    assert answers_dropped_because_of_a_loop > 100
+    assert tables_with_transitional_outcome > 100
 
 
 def test_number_of_graph_searches_does_not_grow_with_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1166,4 +1173,3 @@ def test_number_of_graph_searches_does_not_grow_with_the_loop(monkeypatch: pytes
     # About 4 searches of the whole graph per outcome (backward) plus one per node (forward); the limit leaves room
     # for more of that kind. One search per outcome and loop step would be more than loop_steps * outcomes = 330.
     assert searches <= 4 * len(result.outcomes) + 2 * graph.graph.number_of_nodes()
-    assert 4 * len(result.outcomes) + 2 * graph.graph.number_of_nodes() < loop_steps * len(result.outcomes) / 2

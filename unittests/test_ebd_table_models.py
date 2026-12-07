@@ -350,3 +350,25 @@ class TestOutcomeNodeEbdReferences:
             note="Siehe EBD E_0621 und EBD E_0622 für weitere Details",
         )
         assert node.ebd_references == ["E_0621", "E_0622"]
+
+
+def test_metadata_explanation_defaults_to_none() -> None:
+    md = EbdTableMetaData(ebd_code="E_0003", chapter="c", section="s", ebd_name="n", role="ÜNB")
+    assert md.explanation is None
+
+
+def test_metadata_explanation_round_trip() -> None:
+    md = EbdTableMetaData(
+        ebd_code="E_0003",
+        chapter="c",
+        section="s",
+        ebd_name="n",
+        role="ÜNB",
+        explanation="Erste Zeile\n• Punkt\nA | B",
+    )
+    assert EbdTableMetaData.model_validate_json(md.model_dump_json()) == md
+
+
+def test_metadata_json_without_explanation_still_valid() -> None:
+    raw = '{"ebd_code":"E_0003","chapter":"c","section":"s","ebd_name":"n","role":"ÜNB"}'
+    assert EbdTableMetaData.model_validate_json(raw).explanation is None

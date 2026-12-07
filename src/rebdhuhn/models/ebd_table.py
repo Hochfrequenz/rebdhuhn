@@ -151,6 +151,12 @@ class EbdTableMetaData(BaseModel):
     remark for empty ebd sections, e.g. 'Derzeit ist für diese Entscheidung kein Entscheidungsbaum notwendig,
     da keine Antwort gegeben wird und ausschließlich die Liste versandt wird.'
     """
+    explanation: str | None = None
+    """
+    plain free text from the EBD's section in the source document (paragraphs one per line, list items prefixed
+    with '• ', helper-table rows with cells joined by ' | '), excluding the decision table and code lists.
+    None if the section has no text or it was not extracted.
+    """
 
     release_information: EbdDocumentReleaseInformation | None = None
     """

@@ -4,7 +4,7 @@
     <style>.cls-1{fill:#ffffff88;}</style>
     <!--
     ffffff88 is white with 50% transparency; this matches the colour of the tesa strip on
-    ebd.hochfrequenz.de where it crosses the diagram SVG:
+    ebd.hochfrequenz.app where it crosses the diagram SVG:
     https://github.com/Hochfrequenz/entscheidungsbaumdiagramme/blob/01bd43fa0f1d0333fa93596bc8b9fd1e4b285c8c/src/lib/components/features/svg-container.svelte#L54
     -->
   </defs>
